@@ -34,6 +34,9 @@ int HomeActivity::getMenuItemCount() const {
   if (hasLibrarySlot()) {
     count++;
   }
+  if (hasGamebooksSlot()) {
+    count++;
+  }
   return count;
 }
 
@@ -250,7 +253,9 @@ void HomeActivity::onEnter() {
   }
 
   const auto base = static_cast<int>(recentBooks.size());
-  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : base + menuItemToIndex(initialMenuItem, hasLibrarySlot());
+  selectorIndex = initialMenuItem == HomeMenuItem::NONE
+                      ? 0
+                      : base + menuItemToIndex(initialMenuItem, hasLibrarySlot(), hasGamebooksSlot());
 
   // Trigger first update
   requestUpdate();
@@ -311,12 +316,15 @@ void HomeActivity::loop() {
       return;
     }
     const int menuIndex = selectorIndex - static_cast<int>(recentBooks.size());
-    switch (indexToMenuItem(menuIndex, hasLibrarySlot())) {
+    switch (indexToMenuItem(menuIndex, hasLibrarySlot(), hasGamebooksSlot())) {
       case HomeMenuItem::FILE_BROWSER:
         onFileBrowserOpen();
         break;
       case HomeMenuItem::LIBRARY:
         onLibraryOpen();
+        break;
+      case HomeMenuItem::GAMEBOOKS:
+        activityManager.goToGamebooks();
         break;
       case HomeMenuItem::OPDS_BROWSER:  // the library slot
         hasPlugins ? onPluginsOpen() : onOpdsBrowserOpen();
@@ -531,6 +539,10 @@ void HomeActivity::render(RenderLock&&) {
   if (hasLibrarySlot()) {
     menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
     menuIcons.insert(menuIcons.begin() + 2, Plugins);
+  }
+  if (hasGamebooksSlot()) {
+    menuItems.insert(menuItems.begin() + 2, "Gamebooks");
+    menuIcons.insert(menuIcons.begin() + 2, Book);
   }
 
   if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {

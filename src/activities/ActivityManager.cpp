@@ -19,6 +19,7 @@
 #include "boot_sleep/SleepActivity.h"
 #include "browser/OpdsBookBrowserActivity.h"
 #include "components/HeaderBackTapTarget.h"
+#include "gamebook/GamebookLibraryActivity.h"
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
 #include "home/HomeActivity.h"
@@ -299,6 +300,15 @@ void ActivityManager::goToSettings(const SettingsSection openSection) {
 
 void ActivityManager::goToFileBrowser(std::string path) {
   replaceActivity(std::make_unique<FileBrowserActivity>(renderer, mappedInput, std::move(path)));
+}
+
+void ActivityManager::goToGamebooks() {
+  auto activity = makeUniqueNoThrow<GamebookLibraryActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: gamebook library");
+    return;
+  }
+  replaceActivity(std::move(activity));
 }
 
 void ActivityManager::goToLibrary() {
