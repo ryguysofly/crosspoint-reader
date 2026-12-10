@@ -84,6 +84,14 @@ struct Out {
 };
 
 constexpr uint8_t kBinOneIsWhite = 0x01;
+constexpr uint16_t kPlayVersionMax = 2;
+
+bool versionOk(uint16_t v) { return v >= 1 && v <= kPlayVersionMax; }
+
+void lowerInto(std::string s, char* out, size_t cap) {
+  for (auto& ch : s) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+  snprintf(out, cap, "%s", s.c_str());
+}
 constexpr char kDigitChars[] = "0123456789/";
 
 inline bool getBit(const uint8_t* row, int x) { return (row[x >> 3] >> (7 - (x & 7))) & 1; }
@@ -171,7 +179,7 @@ uint64_t fnv1a64(const uint8_t* data, size_t len, uint64_t h) {
 bool readTitle(const uint8_t* data, size_t len, std::string& out) {
   Cursor c{data, len};
   uint8_t magic[4];
-  if (!c.take(magic, 4) || memcmp(magic, "IHP1", 4) != 0 || c.u16() != 1) return false;
+  if (!c.take(magic, 4) || memcmp(magic, "IHP1", 4) != 0 || !versionOk(c.u16())) return false;
   out = c.str();
   return c.ok;
 }
@@ -179,7 +187,9 @@ bool readTitle(const uint8_t* data, size_t len, std::string& out) {
 bool Index::parse(const uint8_t* data, size_t len) {
   Cursor c{data, len};
   uint8_t magic[4];
-  if (!c.take(magic, 4) || memcmp(magic, "IHP1", 4) != 0 || c.u16() != 1) return false;
+  if (!c.take(magic, 4) || memcmp(magic, "IHP1", 4) != 0) return false;
+  const uint16_t version = c.u16();
+  if (!versionOk(version)) return false;
   title = c.str();
   const uint16_t nNodes = c.u16();
   const uint8_t nTags = c.u8();
@@ -199,6 +209,13 @@ bool Index::parse(const uint8_t* data, size_t len) {
   tagGap = c.u16();
   cellW = c.u16();
   cellH = c.u16();
+  hasOaths = false;
+  if (version >= 2) {
+    hasOaths = c.u8() != 0;
+    oathsTop = c.u16();
+    oathsBottom = c.u16();
+    if (hasOaths && (oathsTop >= oathsBottom || oathsBottom > kScreenH)) return false;
+  }
   l1Rows.resize(c.u8());
   for (auto& r : l1Rows) r = c.rect();
   l2Rows.resize(c.u8());
@@ -206,10 +223,16 @@ bool Index::parse(const uint8_t* data, size_t len) {
   tagInfo.resize(nTags);
   for (auto& t : tagInfo) {
     t.name = c.str();
-    t.hasSprite = c.u8() != 0;
+    const uint8_t f = c.u8();
+    t.hasSprite = f & 1;
+    t.hasRow = f & 2;
   }
   threadNames.resize(nThreads);
-  for (auto& t : threadNames) t = c.str();
+  echoRow.assign(nThreads, 0);
+  for (int i = 0; i < nThreads; ++i) {
+    threadNames[i] = c.str();
+    if (version >= 2) echoRow[i] = c.u8() & 1;
+  }
 
   auto tagOk = [&](uint8_t t) { return t == kNone || t < nTags; };
   auto threadOk = [&](uint8_t t) { return t == kNone || t < 64; };
@@ -407,8 +430,18 @@ Refresh Player::press(Button b) {
         scr = Screen{ScreenKind::Options, scr.a, static_cast<uint8_t>(first)};
         return Refresh::Strip;
       }
-      // Back: re-read the last page.
-      {
+      // Back: Oaths and Echoes, or (older packs) re-read the last page.
+      if (idx.hasOaths) {
+        scr = Screen{ScreenKind::Oaths, scr.a, 0};
+      } else {
+        const int pages = pageCount();
+        scr = Screen{ScreenKind::Page, static_cast<uint8_t>(pages > 0 ? pages - 1 : 0), 0};
+      }
+      break;
+    case ScreenKind::Oaths:
+      if (b == Button::Back || b == Button::Confirm) {
+        scr = Screen{ScreenKind::Stances, scr.a, 0};
+      } else if (b == Button::Prev) {
         const int pages = pageCount();
         scr = Screen{ScreenKind::Page, static_cast<uint8_t>(pages > 0 ? pages - 1 : 0), 0};
       }
@@ -530,6 +563,7 @@ bool Player::render(Reader& r, RowSink& sink) const {
     pagePath(path, sizeof path, scr.a);
     return streamFull(r, path, sink);
   }
+  if (scr.kind == ScreenKind::Oaths) return renderOaths(r, sink);
 
   // Choice screen: card (with HUD) on top, the strip below at stripY.
   const int cv = cardVariant();
@@ -582,13 +616,108 @@ bool Player::render(Reader& r, RowSink& sink) const {
   return ok && strip;
 }
 
+// Oaths and Echoes: the background, with full-width row sprites stacked from
+// oathsTop (headers, held tags in held order, held threads in table order),
+// stopping at the first that does not fit. Rows replace whole screen rows, so
+// the frame streams top to bottom with one file open at a time.
+bool Player::renderOaths(Reader& r, RowSink& sink) const {
+  struct Entry {
+    char path[96];
+    uint16_t h;
+  };
+  std::vector<Entry> entries;
+  int y = idx.oathsTop;
+  bool full = false;
+  auto add = [&](const char* path) {
+    if (full) return;
+    BinHeader h;
+    const bool ok = r.open(path) && readHeader(r, h);
+    r.close();
+    if (!ok) return;
+    if (y + h.h > idx.oathsBottom) {
+      full = true;
+      return;
+    }
+    Entry e{};
+    snprintf(e.path, sizeof e.path, "%s", path);
+    e.h = h.h;
+    entries.push_back(e);
+    y += h.h;
+  };
+  char name[80];
+  char path[96];
+  std::vector<int> tagRows;
+  for (int i = 0; i < st.tagCount; ++i) {
+    const uint8_t t = st.tags[i];
+    if (t < idx.tagInfo.size() && idx.tagInfo[t].hasRow) tagRows.push_back(t);
+  }
+  std::vector<int> echoes;
+  for (size_t t = 0; t < idx.threadNames.size() && t < 64; ++t) {
+    if (idx.echoRow[t] && (st.threads >> t & 1)) echoes.push_back(static_cast<int>(t));
+  }
+  if (tagRows.empty() && echoes.empty()) {
+    add("hud/oaths/none.bin");
+  }
+  if (!tagRows.empty()) {
+    add("hud/oaths/head_oaths.bin");
+    for (int t : tagRows) {
+      lowerInto(idx.tagInfo[t].name, name, sizeof name);
+      snprintf(path, sizeof path, "hud/oaths/tag_%s.bin", name);
+      add(path);
+    }
+  }
+  if (!echoes.empty()) {
+    add("hud/oaths/head_echoes.bin");
+    for (int t : echoes) {
+      lowerInto(idx.threadNames[t], name, sizeof name);
+      snprintf(path, sizeof path, "hud/oaths/echo_%s.bin", name);
+      add(path);
+    }
+  }
+  const int end = y;
+
+  uint8_t row[kRowBytes];
+  BinHeader bg;
+  bool ok = r.open("hud/oaths/bg.bin") && readHeader(r, bg);
+  int sy = 0;
+  for (; sy < idx.oathsTop; ++sy) {
+    memset(row, 0xFF, sizeof row);
+    if (ok && sy < bg.h) ok = readRow(r, bg, row);
+    sink.row(sy, row);
+  }
+  r.close();
+  for (const Entry& e : entries) {
+    BinHeader h;
+    bool eok = r.open(e.path) && readHeader(r, h);
+    for (int k = 0; k < e.h; ++k, ++sy) {
+      memset(row, 0xFF, sizeof row);
+      if (eok) eok = readRow(r, h, row);
+      sink.row(sy, row);
+    }
+    r.close();
+    ok = ok && eok;
+  }
+  bool rest = r.open("hud/oaths/bg.bin") && readHeader(r, bg);
+  for (int k = 0; k < end && rest; ++k) {
+    if (k < bg.h) rest = readRow(r, bg, row);
+  }
+  for (; sy < kScreenH; ++sy) {
+    memset(row, 0xFF, sizeof row);
+    if (rest && sy < bg.h) rest = readRow(r, bg, row);
+    sink.row(sy, row);
+  }
+  r.close();
+  return ok && rest;
+}
+
 size_t Player::save(uint8_t* out, size_t cap, uint64_t packHash) const {
   Out o{out, cap};
   o.put("IHS1", 4);
   o.u16(1);
   o.u64(packHash);
   o.u16(nodeIx);
-  o.u8(static_cast<uint8_t>(scr.kind));
+  // The Oaths screen is a view over the choice; resume on the stance.
+  o.u8(static_cast<uint8_t>(scr.kind == ScreenKind::Oaths ? ScreenKind::Stances : scr.kind));
   o.u8(scr.a);
   o.u8(scr.b);
   o.i16(st.hp);

@@ -61,7 +61,8 @@ struct Node {
 
 struct TagInfo {
   std::string name;
-  bool hasSprite = false;
+  bool hasSprite = false;  // hud/tags/<name>.bin
+  bool hasRow = false;     // hud/oaths/tag_<name>.bin
 };
 
 // play.bin, parsed (format: docs/pack-format.md in the studio repo).
@@ -77,6 +78,10 @@ struct Index {
   std::vector<Rect> l1Rows, l2Rows;
   std::vector<TagInfo> tagInfo;
   std::vector<std::string> threadNames;
+  std::vector<uint8_t> echoRow;  // per thread: hud/oaths/echo_<name>.bin exists
+  // Oaths and Echoes screen (play.bin version 2); rows stack in [oathsTop, oathsBottom).
+  bool hasOaths = false;
+  uint16_t oathsTop = 0, oathsBottom = 0;
   std::vector<Node> nodes;
 
   bool parse(const uint8_t* data, size_t len);
@@ -89,7 +94,7 @@ uint64_t fnv1a64(const uint8_t* data, size_t len, uint64_t h = 0xcbf29ce48422232
 
 enum class Button : uint8_t { Prev, Next, Confirm, Back };
 enum class Refresh : uint8_t { None, Strip, Full };
-enum class ScreenKind : uint8_t { Act, Page, Stances, Options };
+enum class ScreenKind : uint8_t { Act, Page, Stances, Options, Oaths };
 
 struct Screen {
   ScreenKind kind = ScreenKind::Page;
@@ -176,6 +181,7 @@ class Player {
   int step(int from, int len, int dir, bool stances, int stance) const;
   void pagePath(char* out, size_t cap, int page) const;
   bool streamFull(Reader& r, const char* path, RowSink& sink) const;
+  bool renderOaths(Reader& r, RowSink& sink) const;
   void applyHud(uint8_t* row, int y) const;
 };
 

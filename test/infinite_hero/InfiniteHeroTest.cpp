@@ -69,6 +69,9 @@ std::string screenStr(const ih::Screen& s) {
     case ih::ScreenKind::Options:
       snprintf(b, sizeof b, "option:%d.%d", s.a, s.b);
       return b;
+    case ih::ScreenKind::Oaths:
+      snprintf(b, sizeof b, "oaths:%d", s.a);
+      return b;
   }
   return "?";
 }
@@ -144,7 +147,12 @@ TEST(InfiniteHero, ReplaysStudioTraces) {
       ih::Player q(idx);
       ASSERT_TRUE(q.loadSprites(reader));
       ASSERT_TRUE(q.load(save, len, packHash));
-      ASSERT_EQ(frameHash(q, reader), hash);
+      if (p.screen().kind == ih::ScreenKind::Oaths) {
+        // Oaths is a view over the choice: it resumes on the same stance.
+        ASSERT_EQ(screenStr(q.screen()), "stance:" + std::to_string(p.screen().a));
+      } else {
+        ASSERT_EQ(frameHash(q, reader), hash);
+      }
       ASSERT_FALSE(q.load(save, len, packHash + 1));
       n++;
     }
